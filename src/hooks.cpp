@@ -119,9 +119,17 @@ MonoObject* GetManifestResourceStream_Hook(MonoObject* instance,
   std::string xml;
   bool ours = false;
   if (resource == kDebugSettingsXmlResource) {
+    // The top-level RN Settings "File Explorer" item targets
+    // DebugSettingsScreen. Serve the explorer root as the DebugSettings plugin
+    // root resource so the page opens directly into File Explorer.
+    if (pages::route_resource(kExplorerRootResource, &xml)) {
+      ours = true;
+      PFE_LOGI("manifest: serving File Explorer root as DebugSettings root");
+    }
+  } else if (resource == kStockDebugSettingsResource) {
     xml = debug_settings_modified_xml();
     ours = true;
-    PFE_LOGI("manifest: serving modified Debug Settings XML");
+    PFE_LOGI("manifest: serving stock Debug Settings page");
   } else if (pages::route_resource(resource, &xml)) {
     ours = true;
   }

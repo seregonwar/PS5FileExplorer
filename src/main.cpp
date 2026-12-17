@@ -1,6 +1,7 @@
 #include "hooks.hpp"
 #include "logging.hpp"
 #include "mono_api.hpp"
+#include "rnps_hook.hpp"
 #include "version.hpp"
 
 #include <unistd.h>
@@ -37,10 +38,15 @@ int main(int argc, char** argv) {
   }
 
   pfe::log_line(pfe::LogLevel::Info, "PS5FileExplorer hooks ready");
+  if (!pfe::rnps::install())
+    pfe::log_line(pfe::LogLevel::Warn,
+                  "PS5FileExplorer RNPS hook pending; will retry");
   pfe::notify_toast("%s v%s - by %s", pfe::kProgramName,
                     pfe::kProgramVersion, pfe::kProgramAuthor);
 
-  for (;;)
-    ::sleep(3600);
+  for (;;) {
+    pfe::rnps::install();
+    ::usleep(500 * 1000);
+  }
   return 0;
 }

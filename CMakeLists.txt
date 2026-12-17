@@ -20,6 +20,8 @@ set(PFE_SOURCES
     src/mono_api.cpp
     src/navigation.cpp
     src/hooks.cpp
+    src/rnps_patch.cpp
+    src/rnps_hook.cpp
     third_party/onion_detour/source/detour.cpp
     third_party/onion_detour/source/hde64.cpp
     third_party/onion_detour/source/x64_relocator.cpp

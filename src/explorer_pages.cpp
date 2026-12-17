@@ -232,6 +232,9 @@ std::string build_root_xml() {
   append_label(out, "id_fileexplorer_note",
                "Copy, cut, paste and delete are available from each file or "
                "folder actions page.");
+  append_link(out, "id_fileexplorer_debug_settings", "Debug Settings",
+              "DebugSettings/data/fileexplorer_debug_settings.xml",
+              "Stock Debug Settings pages");
   return page_end(std::move(out));
 }
 

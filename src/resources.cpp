@@ -14,6 +14,9 @@ const char* const kSettingsPluginPrefix =
 const char* const kDebugSettingsXmlResource =
     "Sce.Vsh.ShellUI.Legacy.src.Sce.Vsh.ShellUI.Settings.Plugins.DebugSettings.data.debug_settings.xml";
 
+const char* const kStockDebugSettingsResource =
+    "Sce.Vsh.ShellUI.Legacy.src.Sce.Vsh.ShellUI.Settings.Plugins.DebugSettings.data.fileexplorer_debug_settings.xml";
+
 const char* const kExplorerDataPrefix =
     "Sce.Vsh.ShellUI.Legacy.src.Sce.Vsh.ShellUI.Settings.Plugins.DebugSettings.data.fileexplorer";
 

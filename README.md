@@ -3,20 +3,24 @@
 [![License](https://img.shields.io/github/license/seregonwar/PS5FileExplorer?style=for-the-badge&logo=gnu&label=license)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-PS5-003791?style=for-the-badge&logo=playstation&logoColor=white)
 
-A PS5 payload that adds a **File Explorer** to the native Settings UI and gives
-full access to the console filesystem: System partitions, internal storage
-(`/data`) and external storage (`/mnt` / USB drives).
+A PS5 payload that adds a **File Explorer** to the Settings UI and gives full
+access to the console filesystem: System partitions, internal storage (`/data`)
+and external storage (`/mnt` / USB drives).
 
-> Status: initial development (`v0.1.0`). The File Explorer is currently opened
-> from **Debug Settings > File Explorer**. Adding the entry directly to the
-> top-level **Impostazioni** screen (React Native RNPS app `NPXS40008`) is in
-> progress; see [`docs/settings_rnps.md`](docs/settings_rnps.md).
+> Status: development (`v0.1.0`). The explorer is implemented in native
+> Settings pages and a top-level **File Explorer** entry is injected into the
+> React Native Settings app (`NPXS40008`). On-console verification of the
+> top-level entry is pending; see [`docs/settings_rnps.md`](docs/settings_rnps.md).
 
 ## Features
 
-- Native Settings pages: generated XML served through the same Mono
+- Top-level Settings entry: hooks the in-memory RNPS bundle decryption for the
+  `rnps-settings` React Native app (`NPXS40008`) and patches its Hermes
+  bytecode to add **File Explorer** to the main categories list.
+- Native Settings pages: generated XML served through the Mono
   `GetManifestResourceStream` / `DebugSettings.Plugin.GetHandler` hooks used by
-  the native settings framework.
+  the native settings framework. Selecting the top-level entry opens the
+  explorer root directly, with a link to the stock **Debug Settings** pages.
 - Full filesystem browser: starts at `/` and provides shortcuts for `/data`,
   `/mnt`, `/system_ex`.
 - External storage: browse `/mnt` and USB drives mounted by the system.
@@ -30,7 +34,7 @@ full access to the console filesystem: System partitions, internal storage
 ## Repository layout
 
 ```
-src/          ShellUI module: hooks, XML pages, IPC client
+src/          ShellUI module: hooks, RNPS patch, XML pages, IPC client
 launcher/     Self-injecting launcher + filesystem service
 tools/        RnpsDump.elf helper (decrypts NPXS40008 Settings bundle)
 third_party/  onion_detour and onion_inject (derived from OnionHEN)
@@ -61,8 +65,11 @@ build\RnpsDump.elf                 helper payload to decrypt NPXS40008 bundle
    process alive: it injects the module into `SceShellUI` and then serves the
    filesystem IPC service.
 2. Check the toast `PS5FileExplorer v0.1.0 - by Seregon` and
-   `/user/data/PS5FileExplorer.log`.
-3. Open **Debug Settings > File Explorer**.
+   `/user/data/PS5FileExplorer.log`. The log should show the RNPS decrypt hook
+   installation and, when Settings opens, `rnps: patched Settings bundle`.
+3. Open **Settings** and select the new **File Explorer** category (top of the
+   categories list). The explorer root opens directly; the **Debug Settings**
+   link at the bottom opens the stock Debug Settings menu.
 4. Browse `/` (entire system), `/data` (internal) and `/mnt` (external/USB).
 5. Select a folder or file to open its action page (Copy, Cut, Delete, etc.).
 
