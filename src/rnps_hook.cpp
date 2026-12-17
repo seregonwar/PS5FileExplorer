@@ -1,5 +1,6 @@
 #include "rnps_hook.hpp"
 
+#include "elf_symbols.hpp"
 #include "logging.hpp"
 #include "rnps_patch.hpp"
 
@@ -25,6 +26,15 @@ using RnpsVerifyDecryptFn = int (*)(void* buffer, uint32_t size,
 
 constexpr uintptr_t kNativeExtGotSlotOffset = 0x980b8;
 constexpr uintptr_t kRnpsVerifyDecryptOffset = 0x14d0;
+
+const char* const kNativeExtPaths[] = {
+    "/system_ex/common_ex/lib/libNativeExtensions.sprx",
+    "/system/common_ex/lib/libNativeExtensions.sprx",
+};
+const char* const kRnpsBundlePaths[] = {
+    "/system_ex/common_ex/lib/libSceRnpsBundle.sprx",
+    "/system/common_ex/lib/libSceRnpsBundle.sprx",
+};
 
 RnpsVerifyDecryptFn g_orig_verify_decrypt = nullptr;
 bool g_installed = false;
@@ -107,6 +117,26 @@ uint32_t find_module_handle(pid_t pid, const char* base_name) {
   return 0;
 }
 
+template <size_t N>
+bool resolve_import_slot(const char* const (&paths)[N], const char* symbol,
+                         uint64_t* slot_vaddr) {
+  for (const char* path : paths) {
+    if (pfe::elf::find_import_got_slot(path, symbol, slot_vaddr))
+      return true;
+  }
+  return false;
+}
+
+template <size_t N>
+bool resolve_export_value(const char* const (&paths)[N], const char* symbol,
+                          uint64_t* export_value) {
+  for (const char* path : paths) {
+    if (pfe::elf::find_export_address(path, symbol, export_value))
+      return true;
+  }
+  return false;
+}
+
 bool make_page_writable(pid_t pid, uintptr_t address) {
   const uintptr_t page = address & ~static_cast<uintptr_t>(0xfff);
   const int rw = PROT_READ | PROT_WRITE;
@@ -153,14 +183,33 @@ bool install() {
     return false;
   }
 
+  // Resolve the import GOT slot offset and export function offset from the
+  // actual firmware ELF files on disk. This keeps the hook independent of
+  // firmware build layout changes.
+  uint64_t slot_vaddr = 0;
+  uint64_t verify_vaddr = 0;
+  const bool slot_from_file = resolve_import_slot(
+      kNativeExtPaths, "t8toeP54Mx8", &slot_vaddr);
+  const bool export_from_file = resolve_export_value(
+      kRnpsBundlePaths, "t8toeP54Mx8", &verify_vaddr);
+  if (!slot_from_file) {
+    slot_vaddr = kNativeExtGotSlotOffset;
+    PFE_LOGW("rnps: GOT slot lookup from firmware failed; using 0x%llx",
+             static_cast<unsigned long long>(slot_vaddr));
+  }
+  if (!export_from_file) {
+    verify_vaddr = kRnpsVerifyDecryptOffset;
+    PFE_LOGW("rnps: export lookup from firmware failed; using 0x%llx",
+             static_cast<unsigned long long>(verify_vaddr));
+  }
   const uintptr_t verify_addr =
-      static_cast<uintptr_t>(rnps_base) + kRnpsVerifyDecryptOffset;
+      static_cast<uintptr_t>(rnps_base) + static_cast<uintptr_t>(verify_vaddr);
 
   // Patch the writable GOT slot used by libNativeExtensions for the
   // `t8toeP54Mx8#J#K` import. Never read or write PS5 execute-only code pages;
   // the slot lives in the module's RW data segment.
   const uintptr_t slot_addr =
-      static_cast<uintptr_t>(native_base) + kNativeExtGotSlotOffset;
+      static_cast<uintptr_t>(native_base) + static_cast<uintptr_t>(slot_vaddr);
 
   if (!make_page_writable(pid, slot_addr))
     return false;
@@ -179,12 +228,16 @@ bool install() {
   g_installed = true;
 
   PFE_LOGI("rnps: hooked libNativeExtensions t8toeP54Mx8 GOT slot %p "
-           "(old=%p hook=%p orig=%p native_base=%p rnps_base=%p)",
+           "(old=%p hook=%p orig=%p native_base=%p rnps_base=%p "
+           "slot_va=0x%llx export_va=0x%llx file_slot=%d file_export=%d)",
            reinterpret_cast<void*>(slot_addr), old_slot,
            reinterpret_cast<void*>(hook_addr),
            reinterpret_cast<void*>(verify_addr),
            reinterpret_cast<void*>(native_base),
-           reinterpret_cast<void*>(rnps_base));
+           reinterpret_cast<void*>(rnps_base),
+           static_cast<unsigned long long>(slot_vaddr),
+           static_cast<unsigned long long>(verify_vaddr), slot_from_file,
+           export_from_file);
   return true;
 }
 

@@ -29,15 +29,18 @@ in the RN app.
 `src/rnps_hook.cpp` redirects the RNPS verify/decrypt call in the `SceShellUI`
 process without touching execute-only code pages:
 
-- `libNativeExtensions` imports `t8toeP54Mx8` from `libSceRnpsBundle` through its
-  PLT slot at `libNativeExtensions + 0x980b8` (FW 13.60). The ShellUI module
-  resolves both module bases with `kernel_dynlib_handle` /
-  `kernel_dynlib_mapbase_addr`, makes the GOT data page writable if necessary,
-  and writes the hook address into that slot.
+- `libNativeExtensions` imports `t8toeP54Mx8` from `libSceRnpsBundle` through a
+  PLT GOT slot. The ShellUI module resolves both module bases with
+  `kernel_dynlib_handle` / `kernel_dynlib_mapbase_addr`, parses the running
+  firmware's `/system_ex/common_ex/lib/libNativeExtensions.sprx` and
+  `libSceRnpsBundle.sprx` ELF dynamic tables (`src/elf_symbols.cpp`) to find the
+  exact GOT slot and export virtual addresses for that firmware build, makes
+  the GOT data page writable if necessary, and writes the hook address into the
+  slot.
 - The hook forwards the full 6-argument `t8toeP54Mx8` call to the original
-  `libSceRnpsBundle` export at `libSceRnpsBundle + 0x14d0` (the GOT slot may
-  still hold the lazy-binding PLT stub, so the export is called directly), then
-  patches the decrypted bundle before returning to `libNativeExtensions`.
+  `libSceRnpsBundle` export address (the GOT slot may still hold the
+  lazy-binding PLT stub, so the export is called directly), then patches the
+  decrypted bundle before returning to `libNativeExtensions`.
 - PS5 module text is execute-only (`xotext`); reading or detouring it causes a
   `SYSTEM_XO_VIOLATION`. The GOT slot lives in the module's writable data
   segment instead.
@@ -89,7 +92,9 @@ decrypted bundle. For NPXS40008 (FW 13.60 Hermes bytecode v89, source hash
 ## On-console verification checklist
 
 1. Launch `build/PS5FileExplorer.elf`; check `/user/data/PS5FileExplorer.log`:
-   - `rnps: hooked libNativeExtensions t8toeP54Mx8 GOT slot ...`
+   - `rnps: hooked libNativeExtensions t8toeP54Mx8 GOT slot ... slot_va=... export_va=... file_slot=1 file_export=1`
+   - `file_slot=0` / `file_export=0` means the ELF symbol lookup failed
+     and static FW 13.60 offsets were used as fallback.
    - if a module was not loaded yet: `rnps: waiting for ...` followed by the
      hook line when it appears.
 2. Open Settings once (fresh after payload launch). Log should show:

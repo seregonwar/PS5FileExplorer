@@ -22,6 +22,7 @@ set(PFE_SOURCES
     src/hooks.cpp
     src/rnps_patch.cpp
     src/rnps_hook.cpp
+    src/elf_symbols.cpp
     third_party/onion_detour/source/detour.cpp
     third_party/onion_detour/source/hde64.cpp
     third_party/onion_detour/source/x64_relocator.cpp
