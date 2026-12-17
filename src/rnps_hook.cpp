@@ -6,12 +6,15 @@
 
 #include <ps5/kernel.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <sys/mman.h>
 #include <unistd.h>
 
 extern "C" int sceKernelMprotect(void* addr, size_t len, int prot);
+extern "C" int kernel_dynlib_path(pid_t pid, uint32_t handle, char* path,
+                                  size_t path_size);
 
 namespace pfe::rnps {
 namespace {
@@ -186,21 +189,54 @@ bool install() {
   // Resolve the import GOT slot offset and export function offset from the
   // actual firmware ELF files on disk. This keeps the hook independent of
   // firmware build layout changes.
+  //
+  // In the SceShellUI sandbox the modules live under a randomized root prefix
+  // (shown as /BPULg0aJGU/... in crash reports), so ask the kernel for the
+  // module's own path first.
+  char native_path[1024] = {};
+  char rnps_path[1024] = {};
+  const bool native_path_ok =
+      kernel_dynlib_path(pid, native_handle, native_path,
+                         sizeof(native_path)) == 0 &&
+      native_path[0] != '\0';
+  const bool rnps_path_ok =
+      kernel_dynlib_path(pid, rnps_handle, rnps_path, sizeof(rnps_path)) ==
+          0 &&
+      rnps_path[0] != '\0';
+  if (!native_path_ok)
+    native_path[0] = '\0';
+  if (!rnps_path_ok)
+    rnps_path[0] = '\0';
+  PFE_LOGI("rnps: module paths: native=%s rnps=%s",
+           native_path[0] ? native_path : "(unknown)",
+           rnps_path[0] ? rnps_path : "(unknown)");
+
   uint64_t slot_vaddr = 0;
   uint64_t verify_vaddr = 0;
-  const bool slot_from_file = resolve_import_slot(
-      kNativeExtPaths, "t8toeP54Mx8", &slot_vaddr);
-  const bool export_from_file = resolve_export_value(
-      kRnpsBundlePaths, "t8toeP54Mx8", &verify_vaddr);
+  bool slot_from_file =
+      native_path[0] &&
+      pfe::elf::find_import_got_slot(native_path, "t8toeP54Mx8", &slot_vaddr);
+  if (!slot_from_file)
+    slot_from_file = resolve_import_slot(kNativeExtPaths, "t8toeP54Mx8",
+                                          &slot_vaddr);
+  bool export_from_file =
+      rnps_path[0] &&
+      pfe::elf::find_export_address(rnps_path, "t8toeP54Mx8", &verify_vaddr);
+  if (!export_from_file)
+    export_from_file = resolve_export_value(kRnpsBundlePaths, "t8toeP54Mx8",
+                                            &verify_vaddr);
+
   if (!slot_from_file) {
     slot_vaddr = kNativeExtGotSlotOffset;
-    PFE_LOGW("rnps: GOT slot lookup from firmware failed; using 0x%llx",
-             static_cast<unsigned long long>(slot_vaddr));
+    PFE_LOGW("rnps: GOT slot lookup from firmware failed (errno=%d); using "
+             "0x%llx",
+             errno, static_cast<unsigned long long>(slot_vaddr));
   }
   if (!export_from_file) {
     verify_vaddr = kRnpsVerifyDecryptOffset;
-    PFE_LOGW("rnps: export lookup from firmware failed; using 0x%llx",
-             static_cast<unsigned long long>(verify_vaddr));
+    PFE_LOGW("rnps: export lookup from firmware failed (errno=%d); using "
+             "0x%llx",
+             errno, static_cast<unsigned long long>(verify_vaddr));
   }
   const uintptr_t verify_addr =
       static_cast<uintptr_t>(rnps_base) + static_cast<uintptr_t>(verify_vaddr);

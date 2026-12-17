@@ -5,6 +5,13 @@
 #include <cstring>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace pfe::elf {
 namespace {
 
@@ -64,6 +71,7 @@ uint64_t read_u64(const uint8_t* p) {
 bool read_file(const char* path, std::vector<uint8_t>* out) {
   if (!path || !out)
     return false;
+#if defined(_WIN32)
   std::FILE* file = std::fopen(path, "rb");
   if (!file)
     return false;
@@ -88,6 +96,38 @@ bool read_file(const char* path, std::vector<uint8_t>* out) {
     return false;
   }
   return true;
+#else
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0)
+    return false;
+  struct stat st {};
+  if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
+    ::close(fd);
+    return false;
+  }
+  const size_t length = static_cast<size_t>(st.st_size);
+  out->resize(length);
+  size_t done = 0;
+  while (done < length) {
+    const ssize_t rc = ::read(fd, out->data() + done, length - done);
+    if (rc < 0) {
+      if (errno == EINTR)
+        continue;
+      ::close(fd);
+      out->clear();
+      return false;
+    }
+    if (rc == 0)
+      break;
+    done += static_cast<size_t>(rc);
+  }
+  ::close(fd);
+  if (done != length) {
+    out->clear();
+    return false;
+  }
+  return true;
+#endif
 }
 
 struct ElfFile {
