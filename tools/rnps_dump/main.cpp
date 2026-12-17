@@ -22,7 +22,7 @@ extern "C" int sceKernelSendNotificationRequest(int32_t, void*, size_t,
 namespace {
 
 constexpr const char* kInput =
-    "/system_ex/rnps/apps/NPX40008/application.ps.bundle";
+    "/system_ex/rnps/apps/NPXS40008/application.ps.bundle";
 constexpr const char* kOutDir = "/data/rnps_dump";
 constexpr const char* kOutput = "/data/rnps_dump/NPXS40008.dec";
 constexpr const char* kLogPath = "/data/rnps_dump/rnps_dump.log";
