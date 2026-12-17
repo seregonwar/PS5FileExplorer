@@ -3,41 +3,38 @@
 #include "logging.hpp"
 #include "rnps_patch.hpp"
 
-#include <onion/detour.h>
 #include <ps5/kernel.h>
 
 #include <cstdint>
 #include <cstring>
+#include <sys/mman.h>
 #include <unistd.h>
+
+extern "C" int sceKernelMprotect(void* addr, size_t len, int prot);
 
 namespace pfe::rnps {
 namespace {
 
-using DecryptFn = int (*)(void* buffer, uint32_t size);
+// libSceRnpsBundle export `t8toeP54Mx8` imported by libNativeExtensions as
+// `t8toeP54Mx8#J#K`. Signature:
+//   int verify_decrypt(void* bundle, uint32_t size, uint32_t* out_offset,
+//                      uint32_t* out_size, void* options, void* ctx);
+using RnpsVerifyDecryptFn = int (*)(void* buffer, uint32_t size,
+                                    uint32_t* out_offset, uint32_t* out_size,
+                                    void* options, void* context);
 
-DecryptFn g_orig_rnps_bundle = nullptr;
-DecryptFn g_orig_native_ext = nullptr;
-bool g_rnps_target_installed = false;
-bool g_native_ext_target_installed = false;
+constexpr uintptr_t kNativeExtGotSlotOffset = 0x980b8;
+constexpr uintptr_t kRnpsVerifyDecryptOffset = 0x14d0;
+
+RnpsVerifyDecryptFn g_orig_verify_decrypt = nullptr;
+bool g_installed = false;
 bool g_logged_waiting = false;
+bool g_logged_non_settings = false;
 
-constexpr uintptr_t kRnpsBundleDecryptOffset = 0x6f80;
-constexpr uintptr_t kNativeExtDecryptOffset = 0x5e9c0;
-
-// Both wrappers start with the same stack-frame prologue.
-constexpr uint8_t kDecryptPrologue[] = {
-    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
-    0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x20};
-
-void log_non_settings_bundle(const char* tag, const uint8_t* buffer,
-                             uint32_t size) {
-  static bool logged_rnps = false;
-  static bool logged_native = false;
-  bool& logged = std::strcmp(tag, "libSceRnpsBundle") == 0 ? logged_rnps
-                                                           : logged_native;
-  if (logged)
+void log_non_settings_bundle(const uint8_t* buffer, uint32_t size) {
+  if (g_logged_non_settings)
     return;
-  logged = true;
+  g_logged_non_settings = true;
   if (!buffer || size < 0x30)
     return;
   char magic[9] = {};
@@ -47,12 +44,12 @@ void log_non_settings_bundle(const char* tag, const uint8_t* buffer,
   std::memcpy(&len_a, buffer + 0x20, 4);
   std::memcpy(&len_b, buffer + 0x24, 4);
   std::memcpy(&sig_off, buffer + 0x28, 4);
-  PFE_LOGI("rnps: %s decrypt hook hit (magic=%s size=%u hbc=0x%x len=0x%x/"
-           "0x%x sig=0x%x)",
-           tag, magic, size, hbc_off, len_a, len_b, sig_off);
+  PFE_LOGI("rnps: decrypt hook hit (magic=%s size=%u hbc=0x%x len=0x%x/0x%x "
+           "sig=0x%x)",
+           magic, size, hbc_off, len_a, len_b, sig_off);
 }
 
-void process_decrypted_buffer(const char* tag, void* buffer, uint32_t size) {
+void process_decrypted_buffer(void* buffer, uint32_t size) {
   if (!buffer || size < 0x40)
     return;
   size_t required = 0;
@@ -60,37 +57,34 @@ void process_decrypted_buffer(const char* tag, void* buffer, uint32_t size) {
       static_cast<uint8_t*>(buffer), size, &required);
   switch (result) {
   case PatchResult::kPatched:
-    PFE_LOGI("rnps: patched Settings bundle via %s (buffer=%p capacity=%u "
-             "new_total=%zu)",
-             tag, buffer, size, required);
+    PFE_LOGI("rnps: patched Settings bundle (capacity=%u new_total=%zu)",
+             size, required);
     break;
   case PatchResult::kAlreadyPatched:
-    PFE_LOGD("rnps: Settings bundle already patched via %s", tag);
+    PFE_LOGD("rnps: Settings bundle already patched");
     break;
   case PatchResult::kTooSmall:
-    PFE_LOGE("rnps: %s buffer too small (%u < %zu) for Settings patch", tag,
+    PFE_LOGE("rnps: decrypt buffer too small (%u < %zu) for Settings patch",
              size, required);
     break;
   case PatchResult::kInvalid:
-    PFE_LOGE("rnps: %s Settings bundle patch failed validation", tag);
+    PFE_LOGE("rnps: Settings bundle patch failed validation");
     break;
   case PatchResult::kNotSettingsBundle:
-    log_non_settings_bundle(tag, static_cast<const uint8_t*>(buffer), size);
+    log_non_settings_bundle(static_cast<const uint8_t*>(buffer), size);
     break;
   }
 }
 
-int decrypt_hook_rnps_bundle(void* buffer, uint32_t size) {
-  const int rc = g_orig_rnps_bundle ? g_orig_rnps_bundle(buffer, size) : -1;
+int rnps_verify_decrypt_hook(void* buffer, uint32_t size,
+                             uint32_t* out_offset, uint32_t* out_size,
+                             void* options, void* context) {
+  if (!g_orig_verify_decrypt)
+    return -1;
+  const int rc = g_orig_verify_decrypt(buffer, size, out_offset, out_size,
+                                       options, context);
   if (rc == 0 && buffer)
-    process_decrypted_buffer("libSceRnpsBundle", buffer, size);
-  return rc;
-}
-
-int decrypt_hook_native_ext(void* buffer, uint32_t size) {
-  const int rc = g_orig_native_ext ? g_orig_native_ext(buffer, size) : -1;
-  if (rc == 0 && buffer)
-    process_decrypted_buffer("libNativeExtensions", buffer, size);
+    process_decrypted_buffer(buffer, size);
   return rc;
 }
 
@@ -113,70 +107,87 @@ uint32_t find_module_handle(pid_t pid, const char* base_name) {
   return 0;
 }
 
-bool hook_module_fn(pid_t pid, const char* base_name, uintptr_t fn_offset,
-                    void* hook_fn, DecryptFn* original, const char* tag,
-                    bool* installed) {
-  if (*installed)
+bool make_page_writable(pid_t pid, uintptr_t address) {
+  const uintptr_t page = address & ~static_cast<uintptr_t>(0xfff);
+  const int rw = PROT_READ | PROT_WRITE;
+  // The GOT normally lives in a writable LOAD segment; if RELRO made the page
+  // read-only, restore write access through the normal mprotect path first.
+  const int user_rc =
+      sceKernelMprotect(reinterpret_cast<void*>(page), 0x1000, rw);
+  if (user_rc >= 0)
     return true;
-  const uint32_t handle = find_module_handle(pid, base_name);
-  if (handle == 0)
-    return false;
-  const intptr_t base = kernel_dynlib_mapbase_addr(pid, handle);
-  if (base <= 0) {
-    PFE_LOGE("rnps: %s handle=0x%x mapbase failed (%ld)", tag, handle,
-             static_cast<long>(base));
+  const int kernel_rc =
+      kernel_mprotect(pid, static_cast<intptr_t>(page), 0x1000, rw);
+  if (kernel_rc != 0) {
+    PFE_LOGE("rnps: mprotect(%p, RW) failed user=%d kernel=%d",
+             reinterpret_cast<void*>(page), user_rc, kernel_rc);
     return false;
   }
-  const uintptr_t target = static_cast<uintptr_t>(base) + fn_offset;
-  const uint8_t* code = reinterpret_cast<const uint8_t*>(target);
-  if (std::memcmp(code, kDecryptPrologue, sizeof(kDecryptPrologue)) != 0) {
-    PFE_LOGE("rnps: %s unexpected code at %p (base=%p): %02x %02x %02x %02x",
-             tag, reinterpret_cast<void*>(target), reinterpret_cast<void*>(base),
-             code[0], code[1], code[2], code[3]);
-    return false;
-  }
-  DetourHandle detour{};
-  void** original_slot = reinterpret_cast<void**>(original);
-  if (!InstallDetourWithHandle(target, hook_fn, original_slot, &detour, true)) {
-    PFE_LOGE("rnps: %s detour install failed at %p", tag,
-             reinterpret_cast<void*>(target));
-    return false;
-  }
-  *installed = true;
-  PFE_LOGI("rnps: hooked %s decrypt wrapper at %p (base=%p offset=0x%llx)", tag,
-           reinterpret_cast<void*>(target), reinterpret_cast<void*>(base),
-           static_cast<unsigned long long>(fn_offset));
   return true;
 }
 
 } // namespace
 
 bool install() {
+  if (g_installed)
+    return true;
   const pid_t pid = ::getpid();
-  bool any = false;
-  if (hook_module_fn(pid, "libSceRnpsBundle", kRnpsBundleDecryptOffset,
-                     reinterpret_cast<void*>(&decrypt_hook_rnps_bundle),
-                     &g_orig_rnps_bundle, "libSceRnpsBundle",
-                     &g_rnps_target_installed)) {
-    any = true;
+
+  const uint32_t native_handle = find_module_handle(pid, "libNativeExtensions");
+  const uint32_t rnps_handle = find_module_handle(pid, "libSceRnpsBundle");
+  if (native_handle == 0 || rnps_handle == 0) {
+    if (!g_logged_waiting) {
+      g_logged_waiting = true;
+      PFE_LOGW("rnps: waiting for libNativeExtensions/libSceRnpsBundle in "
+               "pid=%d (native=%u rnps=%u)",
+               static_cast<int>(pid), native_handle, rnps_handle);
+    }
+    return false;
   }
-  if (hook_module_fn(pid, "libNativeExtensions", kNativeExtDecryptOffset,
-                     reinterpret_cast<void*>(&decrypt_hook_native_ext),
-                     &g_orig_native_ext, "libNativeExtensions",
-                     &g_native_ext_target_installed)) {
-    any = true;
+
+  const intptr_t native_base = kernel_dynlib_mapbase_addr(pid, native_handle);
+  const intptr_t rnps_base = kernel_dynlib_mapbase_addr(pid, rnps_handle);
+  if (native_base <= 0 || rnps_base <= 0) {
+    PFE_LOGE("rnps: mapbase failed (native=%ld rnps=%ld)",
+             static_cast<long>(native_base), static_cast<long>(rnps_base));
+    return false;
   }
-  if (!any && !g_logged_waiting) {
-    g_logged_waiting = true;
-    PFE_LOGW("rnps: waiting for libSceRnpsBundle/libNativeExtensions in "
-             "pid=%d",
-             static_cast<int>(pid));
-  }
-  return any;
+
+  const uintptr_t verify_addr =
+      static_cast<uintptr_t>(rnps_base) + kRnpsVerifyDecryptOffset;
+
+  // Patch the writable GOT slot used by libNativeExtensions for the
+  // `t8toeP54Mx8#J#K` import. Never read or write PS5 execute-only code pages;
+  // the slot lives in the module's RW data segment.
+  const uintptr_t slot_addr =
+      static_cast<uintptr_t>(native_base) + kNativeExtGotSlotOffset;
+
+  if (!make_page_writable(pid, slot_addr))
+    return false;
+
+  void* old_slot = nullptr;
+  std::memcpy(&old_slot, reinterpret_cast<const void*>(slot_addr),
+              sizeof(old_slot));
+
+  g_orig_verify_decrypt =
+      reinterpret_cast<RnpsVerifyDecryptFn>(verify_addr);
+  const uint64_t hook_addr =
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(
+          &rnps_verify_decrypt_hook));
+  __atomic_store_n(reinterpret_cast<uint64_t*>(slot_addr), hook_addr,
+                   __ATOMIC_RELEASE);
+  g_installed = true;
+
+  PFE_LOGI("rnps: hooked libNativeExtensions t8toeP54Mx8 GOT slot %p "
+           "(old=%p hook=%p orig=%p native_base=%p rnps_base=%p)",
+           reinterpret_cast<void*>(slot_addr), old_slot,
+           reinterpret_cast<void*>(hook_addr),
+           reinterpret_cast<void*>(verify_addr),
+           reinterpret_cast<void*>(native_base),
+           reinterpret_cast<void*>(rnps_base));
+  return true;
 }
 
-bool is_installed() {
-  return g_rnps_target_installed || g_native_ext_target_installed;
-}
+bool is_installed() { return g_installed; }
 
 } // namespace pfe::rnps

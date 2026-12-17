@@ -14,9 +14,10 @@ and external storage (`/mnt` / USB drives).
 
 ## Features
 
-- Top-level Settings entry: hooks the in-memory RNPS bundle decryption for the
-  `rnps-settings` React Native app (`NPXS40008`) and patches its Hermes
-  bytecode to add **File Explorer** to the main categories list.
+- Top-level Settings entry: redirects the in-memory RNPS bundle decryption for
+  the `rnps-settings` React Native app (`NPXS40008`) through the
+  `libNativeExtensions` GOT slot and patches its Hermes bytecode to add
+  **File Explorer** to the main categories list.
 - Native Settings pages: generated XML served through the Mono
   `GetManifestResourceStream` / `DebugSettings.Plugin.GetHandler` hooks used by
   the native settings framework. Selecting the top-level entry opens the
@@ -65,7 +66,7 @@ build\RnpsDump.elf                 helper payload to decrypt NPXS40008 bundle
    process alive: it injects the module into `SceShellUI` and then serves the
    filesystem IPC service.
 2. Check the toast `PS5FileExplorer v0.1.0 - by Seregon` and
-   `/user/data/PS5FileExplorer.log`. The log should show the RNPS decrypt hook
+   `/user/data/PS5FileExplorer.log`. The log should show the RNPS GOT hook
    installation and, when Settings opens, `rnps: patched Settings bundle`.
 3. Open **Settings** and select the new **File Explorer** category (top of the
    categories list). The explorer root opens directly; the **Debug Settings**

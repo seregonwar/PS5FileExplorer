@@ -26,18 +26,23 @@ in the RN app.
 
 ### 1. RNPS decrypt hook (in-memory bundle patch)
 
-`src/rnps_hook.cpp` installs detours in the `SceShellUI` process on the RNPS
-decrypt wrappers that call `/dev/rnps` ioctl `0xC0105203`:
+`src/rnps_hook.cpp` redirects the RNPS verify/decrypt call in the `SceShellUI`
+process without touching execute-only code pages:
 
-- `libSceRnpsBundle` (`sub_6f80`, offset `0x6f80` in FW 13.60) — used by
-  `libNativeExtensions` `FileJSBundleLoader` through its `t8toeP54Mx8` import.
-- `libNativeExtensions` (`sub_5e9c0`, offset `0x5e9c0` in FW 13.60) — the
-  duplicate wrapper exported via `hP81Fkk27pg` for other bundle paths.
-
-Module handles are found with `kernel_dynlib_handle(getpid(), ...)` and based
-with `kernel_dynlib_mapbase_addr`; the function prologue is validated before
-installing the detour. If a module is not loaded yet, the payload main loop
-retries installation every 500 ms.
+- `libNativeExtensions` imports `t8toeP54Mx8` from `libSceRnpsBundle` through its
+  PLT slot at `libNativeExtensions + 0x980b8` (FW 13.60). The ShellUI module
+  resolves both module bases with `kernel_dynlib_handle` /
+  `kernel_dynlib_mapbase_addr`, makes the GOT data page writable if necessary,
+  and writes the hook address into that slot.
+- The hook forwards the full 6-argument `t8toeP54Mx8` call to the original
+  `libSceRnpsBundle` export at `libSceRnpsBundle + 0x14d0` (the GOT slot may
+  still hold the lazy-binding PLT stub, so the export is called directly), then
+  patches the decrypted bundle before returning to `libNativeExtensions`.
+- PS5 module text is execute-only (`xotext`); reading or detouring it causes a
+  `SYSTEM_XO_VIOLATION`. The GOT slot lives in the module's writable data
+  segment instead.
+- If a module is not loaded yet, the payload main loop retries installation
+  every 500 ms.
 
 After the original ioctl returns success, `src/rnps_patch.cpp` inspects the
 decrypted bundle. For NPXS40008 (FW 13.60 Hermes bytecode v89, source hash
@@ -84,14 +89,13 @@ decrypted bundle. For NPXS40008 (FW 13.60 Hermes bytecode v89, source hash
 ## On-console verification checklist
 
 1. Launch `build/PS5FileExplorer.elf`; check `/user/data/PS5FileExplorer.log`:
-   - `rnps: hooked libSceRnpsBundle decrypt wrapper ...`
-   - and/or `rnps: hooked libNativeExtensions decrypt wrapper ...`
-   - if a module was not loaded yet: `rnps: waiting for ...` followed by a hook
-     line when it appears.
+   - `rnps: hooked libNativeExtensions t8toeP54Mx8 GOT slot ...`
+   - if a module was not loaded yet: `rnps: waiting for ...` followed by the
+     hook line when it appears.
 2. Open Settings once (fresh after payload launch). Log should show:
-   - `rnps: patched Settings bundle via ... (capacity=..., new_total=4960248)`
-   - or `rnps: libSceRnpsBundle decrypt hook hit (...)` if the header fields did
-     not match FW 13.60 layout.
+   - `rnps: patched Settings bundle (capacity=..., new_total=4960248)`
+   - or `rnps: decrypt hook hit (...)` if the header fields did not match the
+     FW 13.60 layout.
 3. The categories list should show **File Explorer** as the 14th entry. Opening
    it should display the File Explorer root page with `/data`, `/mnt`, `/` and
    `/system_ex` shortcuts plus the **Debug Settings** link.
